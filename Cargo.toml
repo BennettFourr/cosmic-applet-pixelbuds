@@ -1,0 +1,23 @@
+[package]
+name = "cosmic-applet-pixelbuds"
+version = "0.1.0"
+edition = "2024"
+description = "COSMIC panel applet for Google Pixel Buds Pro / Pro 2"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+bluer = { version = "0.17.3", features = ["bluetoothd", "rfcomm"] }
+futures = "0.3"
+maestro = { git = "https://github.com/qzed/pbpctrl" }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+default-features = false
+features = ["applet", "applet-token", "dbus-config"]
+
+[profile.release]
+lto = "thin"

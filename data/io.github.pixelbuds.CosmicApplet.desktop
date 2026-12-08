@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Pixel Buds
+Comment=Battery and noise control for Google Pixel Buds Pro
+Type=Application
+Exec=@BIN@
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Pixel;Buds;Headphones;ANC;
+Icon=audio-headphones-symbolic
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10
