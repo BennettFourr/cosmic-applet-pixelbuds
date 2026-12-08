@@ -2,7 +2,8 @@ use cosmic::app::{Core, Task};
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Length, Rectangle, Subscription};
 use cosmic::surface::action::{app_popup, destroy_popup};
-use cosmic::widget::{self, button, divider, settings, text, toggler};
+use cosmic::applet::padded_control;
+use cosmic::widget::{self, button, divider, text, toggler};
 use cosmic::Element;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -191,51 +192,60 @@ impl Applet {
             Link::Disconnected(_) => text::heading("Pixel Buds not connected"),
         };
 
-        let mut content = widget::Column::new().spacing(12).padding([8, 0]).push(header);
+        let mut content = widget::Column::new()
+            .padding([8, 0])
+            .spacing(4)
+            .push(padded_control(header));
 
         let Link::Connected(_) = self.link else {
             let hint = match &self.link {
                 Link::Disconnected(Some(err)) => format!("Retrying… ({err})"),
                 _ => "Connect your buds in Bluetooth settings.".into(),
             };
-            return content.push(text::caption(hint)).into();
+            return content.push(padded_control(text::caption(hint))).into();
         };
 
         // Battery
         if let Some(b) = self.battery {
-            content = content.push(
+            content = content.push(padded_control(
                 widget::Row::new()
-                    .spacing(16)
                     .push(battery_cell("Left", b.left))
                     .push(battery_cell("Right", b.right))
                     .push(battery_cell("Case", b.case)),
-            );
+            ));
         }
 
-        // Noise control
-        let modes = [
-            (AncState::Active, "Noise cancel"),
-            (AncState::Adaptive, "Adaptive"),
-            (AncState::Aware, "Transparency"),
-            (AncState::Off, "Off"),
-        ];
-        let mut anc_row = widget::Row::new().spacing(4);
-        for (mode, label) in modes {
+        // Noise control: 2×2 grid so every label fits the 360px popup.
+        let anc_button = |mode: AncState, label: &'static str| {
             let b = if self.settings.anc == Some(mode) {
                 button::suggested(label)
             } else {
                 button::standard(label)
             };
-            anc_row = anc_row.push(b.on_press(Message::SetAnc(mode)).width(Length::Fill));
-        }
+            b.on_press(Message::SetAnc(mode)).width(Length::Fill)
+        };
+        let grid = widget::Column::new()
+            .spacing(8)
+            .push(
+                widget::Row::new()
+                    .spacing(8)
+                    .push(anc_button(AncState::Active, "Noise cancel"))
+                    .push(anc_button(AncState::Adaptive, "Adaptive")),
+            )
+            .push(
+                widget::Row::new()
+                    .spacing(8)
+                    .push(anc_button(AncState::Aware, "Transparency"))
+                    .push(anc_button(AncState::Off, "Off")),
+            );
         content = content
-            .push(divider::horizontal::default())
-            .push(text::caption_heading("Noise control"))
-            .push(anc_row);
+            .push(padded_control(divider::horizontal::default()))
+            .push(padded_control(text::caption_heading("Noise control")))
+            .push(padded_control(grid))
+            .push(padded_control(divider::horizontal::default()));
 
-        // Extras
+        // Extras: plain label + switch rows, like the system applets.
         let s = self.settings;
-        let mut extras = settings::section();
         let toggles: [(&str, Option<bool>, fn(bool) -> SettingValue); 4] = [
             ("In-ear detection", s.in_ear_detection, SettingValue::OhdEnable),
             ("Conversation detection", s.conversation_detection, SettingValue::SpeechDetection),
@@ -244,17 +254,15 @@ impl Applet {
         ];
         for (label, value, make) in toggles {
             let Some(on) = value else { continue };
-            extras = extras.add(settings::item(
-                label,
-                toggler(on).on_toggle(move |v| Message::Write(make(v))),
+            content = content.push(padded_control(
+                widget::Row::new()
+                    .align_y(Alignment::Center)
+                    .push(text::body(label).width(Length::Fill))
+                    .push(toggler(on).on_toggle(move |v| Message::Write(make(v)))),
             ));
         }
 
-        content
-            .push(divider::horizontal::default())
-            .push(extras)
-            .width(Length::Fixed(380.0))
-            .into()
+        content.width(Length::Fill).into()
     }
 }
 
@@ -266,15 +274,16 @@ fn fmt_level(c: Cell) -> String {
 }
 
 fn battery_cell(label: &str, c: Cell) -> Element<'_, Message> {
-    let level = if c.charging {
-        format!("{} ⚡", fmt_level(c))
+    let caption = if c.charging {
+        format!("{label} · charging")
     } else {
-        fmt_level(c)
+        label.to_string()
     };
     widget::Column::new()
         .align_x(Alignment::Center)
         .width(Length::Fill)
-        .push(text::title4(level))
-        .push(text::caption(label))
+        .spacing(2)
+        .push(text::title4(fmt_level(c)))
+        .push(text::caption(caption))
         .into()
 }
