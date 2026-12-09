@@ -10,6 +10,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use maestro::service::settings::{AncState, SettingValue};
 
 use crate::anc::next_anc_mode;
+use crate::audio::{self, Mode};
 use crate::buds::{self, Battery, Cell, Command, Event, Settings};
 
 const ID: &str = "io.github.pixelbuds.CosmicApplet";
@@ -18,7 +19,8 @@ const ICON: &str = "audio-headphones-symbolic";
 #[derive(Debug, Clone, PartialEq)]
 enum Link {
     Searching,
-    Connected(String),
+    /// Name and Bluetooth address.
+    Connected(String, String),
     Disconnected(Option<String>),
 }
 
@@ -29,6 +31,8 @@ pub struct Applet {
     link: Link,
     battery: Option<Battery>,
     settings: Settings,
+    /// All Bluetooth audio cards PipeWire knows about.
+    audio_cards: Vec<audio::Card>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +43,8 @@ pub enum Message {
     SetAnc(AncState),
     CycleAnc,
     Write(SettingValue),
+    Audio(Vec<audio::Card>),
+    SetAudio(Mode),
 }
 
 impl cosmic::Application for Applet {
@@ -63,6 +69,7 @@ impl cosmic::Application for Applet {
             link: Link::Searching,
             battery: None,
             settings: Settings::default(),
+            audio_cards: Vec::new(),
         };
         (applet, Task::none())
     }
@@ -72,7 +79,10 @@ impl cosmic::Application for Applet {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        buds::subscription().map(Message::Buds)
+        Subscription::batch([
+            buds::subscription().map(Message::Buds),
+            audio::subscription().map(Message::Audio),
+        ])
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -88,7 +98,9 @@ impl cosmic::Application for Applet {
             Message::Buds(ev) => match ev {
                 Event::Ready(tx) => self.tx = Some(tx),
                 Event::Searching => self.link = Link::Searching,
-                Event::Connected { name } => self.link = Link::Connected(name),
+                Event::Connected { name, address } => {
+                    self.link = Link::Connected(name, address)
+                }
                 Event::Battery(b) => self.battery = Some(b),
                 Event::Settings(s) => self.settings = s,
                 Event::Disconnected(err) => {
@@ -104,6 +116,17 @@ impl cosmic::Application for Applet {
                 }
             }
             Message::Write(v) => self.send(v),
+            Message::Audio(cards) => self.audio_cards = cards,
+            Message::SetAudio(mode) => {
+                if let Some(card) = self.audio_card_mut() {
+                    if card.mode != Some(mode) {
+                        // Optimistic; the watcher confirms with the real codec.
+                        card.mode = Some(mode);
+                        card.codec = None;
+                        audio::set_mode(card.name.clone(), mode);
+                    }
+                }
+            }
         }
         Task::none()
     }
@@ -173,21 +196,33 @@ impl Applet {
         }
     }
 
+    fn audio_card(&self) -> Option<&audio::Card> {
+        let Link::Connected(_, address) = &self.link else { return None };
+        let name = audio::card_name(address);
+        self.audio_cards.iter().find(|c| c.name == name)
+    }
+
+    fn audio_card_mut(&mut self) -> Option<&mut audio::Card> {
+        let Link::Connected(_, address) = &self.link else { return None };
+        let name = audio::card_name(address);
+        self.audio_cards.iter_mut().find(|c| c.name == name)
+    }
+
     fn tooltip(&self) -> String {
         match (&self.link, &self.battery) {
-            (Link::Connected(name), Some(b)) => format!(
+            (Link::Connected(name, _), Some(b)) => format!(
                 "{name} — L {} · R {}",
                 fmt_level(b.left),
                 fmt_level(b.right)
             ),
-            (Link::Connected(name), None) => name.clone(),
+            (Link::Connected(name, _), None) => name.clone(),
             _ => "Pixel Buds: not connected".into(),
         }
     }
 
     fn popup_view(&self) -> Element<'_, Message> {
         let header = match &self.link {
-            Link::Connected(name) => text::heading(name.clone()),
+            Link::Connected(name, _) => text::heading(name.clone()),
             Link::Searching => text::heading("Looking for Pixel Buds…"),
             Link::Disconnected(_) => text::heading("Pixel Buds not connected"),
         };
@@ -197,7 +232,7 @@ impl Applet {
             .spacing(4)
             .push(padded_control(header));
 
-        let Link::Connected(_) = self.link else {
+        let Link::Connected(..) = self.link else {
             let hint = match &self.link {
                 Link::Disconnected(Some(err)) => format!("Retrying… ({err})"),
                 _ => "Connect your buds in Bluetooth settings.".into(),
@@ -243,6 +278,34 @@ impl Applet {
             .push(padded_control(text::caption_heading("Noise control")))
             .push(padded_control(grid))
             .push(padded_control(divider::horizontal::default()));
+
+        // Audio mode: A2DP (playback only) vs HFP (mic on, lower quality).
+        if let Some(card) = self.audio_card() {
+            let mode_button = |mode: Mode, label: &'static str| {
+                let b = if card.mode == Some(mode) {
+                    button::suggested(label)
+                } else {
+                    button::standard(label)
+                };
+                b.on_press(Message::SetAudio(mode)).width(Length::Fill)
+            };
+            let codec = card.codec.as_deref().map(|c| format!(" · {c}")).unwrap_or_default();
+            let hint = match card.mode {
+                Some(Mode::HighQuality) => format!("High-quality audio, mic off{codec}"),
+                Some(Mode::Headset) => format!("Mic on, lower-quality audio{codec}"),
+                None => "Audio is off".into(),
+            };
+            content = content
+                .push(padded_control(text::caption_heading("Audio mode")))
+                .push(padded_control(
+                    widget::Row::new()
+                        .spacing(8)
+                        .push(mode_button(Mode::HighQuality, "High quality"))
+                        .push(mode_button(Mode::Headset, "Headset + mic")),
+                ))
+                .push(padded_control(text::caption(hint)))
+                .push(padded_control(divider::horizontal::default()));
+        }
 
         // Extras: plain label + switch rows, like the system applets.
         let s = self.settings;

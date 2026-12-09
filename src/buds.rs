@@ -71,7 +71,7 @@ pub enum Event {
     /// Sent once at startup: the handle the UI uses to send commands.
     Ready(mpsc::UnboundedSender<Command>),
     Searching,
-    Connected { name: String },
+    Connected { name: String, address: String },
     Battery(Battery),
     Settings(Settings),
     Disconnected(Option<String>),
@@ -146,7 +146,8 @@ async fn run_once(
     let channel = utils::resolve_channel(&mut client).await.context("resolve channel")?;
 
     tracing::info!(%name, channel, "maestro connected");
-    let _ = out.unbounded_send(Event::Connected { name });
+    let address = dev.address().to_string();
+    let _ = out.unbounded_send(Event::Connected { name, address });
 
     let worker = async {
         let mut svc = MaestroService::new(handle, channel);
